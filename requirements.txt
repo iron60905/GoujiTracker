@@ -1,0 +1,7 @@
+# 核心运行依赖（UI 使用 Python 标准库 tkinter，窗口定位使用 Windows ctypes API）
+mss>=9.0            # 快速屏幕截图
+numpy>=1.24
+opencv-python>=4.8  # 图像处理与极速模板识别
+
+# 可选依赖：仅在使用 YOLO/ONNX 池子识别回退时才需要（默认极速模板模式不依赖）
+onnxruntime>=1.18
