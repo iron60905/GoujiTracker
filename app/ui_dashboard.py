@@ -65,6 +65,7 @@ class DashboardUI:
         on_stop=None,
         on_reset=None,
         on_adjust_total=None,
+        on_license_click=None,
     ):
         self.root = root
         self.config = config
@@ -75,6 +76,7 @@ class DashboardUI:
         self._on_stop = on_stop
         self._on_reset = on_reset
         self._on_adjust_total = on_adjust_total
+        self._on_license_click = on_license_click
 
         if parent is None:
             self.win = tk.Toplevel(root)
@@ -100,6 +102,7 @@ class DashboardUI:
         self.stop_btn = None
         self.reset_btn = None
         self.status_lbl = None
+        self.license_lbl = None
         self.remain_val_labels = {}   # rank -> Label
         self.seat_left_labels = {}    # player_label -> Label ("剩 XX")
         self.seat_total_labels = {}   # player_label -> Label ("52")
@@ -188,7 +191,7 @@ class DashboardUI:
         )
         self.status_lbl.pack(side="left", padx=(sp(8), 0))
 
-        # 右侧：重置按钮
+        # 右侧：授权状态胶囊（启用卡密模式时显示） + 重置按钮
         right = tk.Frame(inner, bg=BG_TOPBAR)
         right.pack(side="right")
 
@@ -205,8 +208,35 @@ class DashboardUI:
         )
         self.reset_btn.pack(side="right")
 
+        if self._on_license_click is not None:
+            self.license_lbl = tk.Label(
+                right,
+                text="",
+                font=self._font_status,
+                bg=BG_STATUS,
+                fg=FG_LEFT_PILL,
+                padx=sp(8),
+                pady=sp(3),
+                highlightthickness=1,
+                highlightbackground=BORDER_STATUS,
+                bd=0,
+                cursor="hand2",
+            )
+            self.license_lbl.bind("<Button-1>", lambda _e: self._on_license_click())
+            self.license_lbl.pack(side="right", padx=(0, sp(8)))
+
         # 顶栏底部分割线
         tk.Frame(parent, bg=BORDER_TOPBAR, height=1).pack(fill="x")
+
+    def set_license_status(self, text: str, warning: bool = False) -> None:
+        """更新顶栏授权到期信息；临近到期时以暖色提醒。"""
+        if self.license_lbl is None:
+            return
+        self.license_lbl.configure(
+            text=text,
+            fg=FG_OCCLUDED if warning else FG_LEFT_PILL,
+            highlightbackground=BORDER_GOLD if warning else BORDER_STATUS,
+        )
 
     def _build_remain_bar(self, parent: tk.Misc) -> None:
         bar = tk.Frame(parent, bg=BG_REMAIN_BAR, padx=sp(6), pady=sp(5))

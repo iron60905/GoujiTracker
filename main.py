@@ -40,7 +40,7 @@ from app.ui_scale import (
     apply_scale, configure, fsize, get_monitor_work_rect,
     get_window_scale, is_manual_scale, on_scale_change, sp, ui_scale,
 )
-from app.ui_theme import BG_APP, BG_PANEL, enable_dark_titlebar
+from app.ui_theme import BG_APP, BG_PANEL, BORDER_GOLD, build_custom_titlebar
 from app.vision_engine import PhaseGate, VisionEngine
 
 class VisionTracker:
@@ -54,7 +54,7 @@ class VisionTracker:
         self.rule_engine = rule_engine   # 规则层（校验 + 自动纠错），可 None
         self._win = parent               # 可见主窗口（保留引用，备用）
         self._controls = None            # 锁定结果非模态提示目标（main() 组装时注入）
-        self._license_mgr = license_mgr  # 授权暗桩校验器（预留）
+        self._license_mgr = license_mgr if license_mgr is not None else get_license_manager()
         self._locking = False            # 扫描/锁定流程进行中标志（防重复点击）
         self._lock_gen = 0               # 扫描代次号（停止/重置后用于丢弃旧线程在途结果）
         self._cancel_lock = threading.Event()
@@ -69,7 +69,7 @@ class VisionTracker:
             config, engine, self._lock,
             on_event=lambda kind, label, cards: self._q.put((kind, label, cards)),
             is_locking=lambda: self._locking,
-            is_game=lambda: self.state.phase == Phase.GAME)
+            is_game=lambda: self.state.phase == Phase.GAME and self._license_mgr.guard_check())
 
     def start(self):
         if self._stream.enabled:
@@ -109,7 +109,7 @@ class VisionTracker:
             if self._locking:
                 time.sleep(self._interval / 1000)
                 continue
-            if self.state.phase == Phase.GAME:
+            if self.state.phase == Phase.GAME and self._license_mgr.guard_check():
                 try:
                     # 窗口枚举放锁外（防挂起窗口阻塞枚举时占锁卡 UI）
                     self.engine.refresh_window_cache()
@@ -717,11 +717,10 @@ def main():
     _sync_default_fonts()
     on_scale_change(_sync_default_fonts)
 
-    # 单一主窗口：左侧记牌器表格，右侧控制台（统一现代暗色主题 + 深色标题栏）
+    # 单一主窗口：统一现代暗色主题 + 纤细自定义深色标题栏（免受高 DPI 系统大标题栏挤压）
     win = tk.Toplevel(root)
     win.title(APP_NAME)
     win.configure(bg=BG_APP)
-    enable_dark_titlebar(win)
     # 不默认置顶：置顶会盖住游戏画面，还会污染相位区抓屏（抓到面板而不是
     # 游戏 → 发牌横幅检测失效）。默认停靠到游戏窗口右侧；F7 临时切换置顶。
     win.attributes("-topmost", bool(config.data.get("ui_topmost", False)))
@@ -742,11 +741,20 @@ def main():
 
     win.protocol("WM_DELETE_WINDOW", _on_close)
 
-    win.grid_rowconfigure(0, weight=1)
-    win.grid_columnconfigure(0, weight=1)
+    win_shell = tk.Frame(win, bg=BG_APP, highlightbackground=BORDER_GOLD, highlightthickness=1)
+    win_shell.pack(fill="both", expand=True)
 
-    table_frame = tk.Frame(win, bg=BG_PANEL)
-    table_frame.grid(row=0, column=0, sticky="nsew", padx=sp(6), pady=sp(6))
+    build_custom_titlebar(
+        win,
+        win_shell,
+        APP_NAME,
+        on_close=_on_close,
+        minimizable=True,
+        show_in_taskbar=True,
+    )
+
+    table_frame = tk.Frame(win_shell, bg=BG_PANEL)
+    table_frame.pack(fill="both", expand=True, padx=sp(6), pady=(sp(4), sp(6)))
 
     engine = VisionEngine(config)
     lock = threading.Lock()  # 串行化抓屏 + 基线读写，规则层查 last_pool 也用它
@@ -758,6 +766,9 @@ def main():
     sample_collector = PoolSampleCollector(engine, config, lock)
 
     def _do_start():
+        if not license_mgr.guard_check():
+            _on_license_invalid(license_mgr.current_info)
+            return
         if state.phase == Phase.GAME or tracker.is_scanning:
             return
         tracker.lock_and_calibrate()
@@ -771,6 +782,9 @@ def main():
         dashboard.set_idle_status("已停止 · 等待开始")
 
     def _do_reset():
+        if not license_mgr.guard_check():
+            _on_license_invalid(license_mgr.current_info)
+            return
         tracker.stop_scanning()
         state.reset()
         tracker.reset()
@@ -803,6 +817,16 @@ def main():
         else:
             print("[录屏] 已开始录屏（F9 停止）")
 
+    def _sync_license_badge(info=None):
+        if not license_mgr.is_enabled:
+            return
+        cur = info or license_mgr.current_info
+        dashboard.set_license_status(cur.summary_text, warning=cur.is_expiring_soon)
+
+    def _do_open_license():
+        if license_mgr.open_license_dialog(root):
+            _sync_license_badge()
+
     dashboard = DashboardUI(
         root,
         config,
@@ -811,7 +835,9 @@ def main():
         on_stop=_do_stop,
         on_reset=_do_reset,
         on_adjust_total=state.adjust_total,
+        on_license_click=_do_open_license if license_mgr.is_enabled else None,
     )
+    _sync_license_badge()
     tracker._controls = dashboard  # 锁定结果/遮挡提示目标（非模态）
     state.on_change(lambda players, pool: dashboard.refresh(
         players, pool, state.self_known, state.phase))
@@ -824,19 +850,46 @@ def main():
         win.bind("<F9>", lambda _e: _do_toggle_record())
 
     # 后台定时心跳（入口 2）：仅在启用远程卡密模式时生效，掉线/被顶号时安全停机并提示重新激活
+    _handling_invalid = [False]
+
     def _on_license_invalid(info):
         def _handle():
-            tracker.stop_scanning()
-            dashboard.set_scanning(False)
-            dashboard.set_idle_status(f"授权失效：{info.message}")
-            if not license_mgr.require_license(root):
-                _on_close()
+            if _handling_invalid[0]:
+                return
+            _handling_invalid[0] = True
+            try:
+                tracker.stop_scanning()
+                dashboard.set_scanning(False)
+                dashboard.set_idle_status(f"授权失效：{info.message}")
+                # 隐藏主窗口，阻止在未重新激活状态下继续交互
+                try:
+                    win.withdraw()
+                except Exception:
+                    pass
+                if not license_mgr.require_license(root):
+                    _on_close()
+                    return
+                try:
+                    win.deiconify()
+                except Exception:
+                    pass
+                _sync_license_badge()
+                # 重新激活成功后重启心跳线程（原心跳线程已在失效时退出）
+                license_mgr.start_heartbeat(on_invalid=_on_license_invalid, on_refresh=_on_license_refresh)
+            finally:
+                _handling_invalid[0] = False
         try:
             root.after(0, _handle)
         except Exception:
             pass
 
-    license_mgr.start_heartbeat(on_invalid=_on_license_invalid)
+    def _on_license_refresh(info):
+        try:
+            root.after(0, lambda: _sync_license_badge(info))
+        except Exception:
+            pass
+
+    license_mgr.start_heartbeat(on_invalid=_on_license_invalid, on_refresh=_on_license_refresh)
 
     # 窗口大小锁死（默认开启，配合 config.ui_scale=1.0 彻底避免跨屏拖动时缩放跳变）
     ui_lock_size = bool(config.data.get("ui_lock_size", True))

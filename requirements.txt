@@ -5,3 +5,6 @@ opencv-python>=4.8  # 图像处理与极速模板识别
 
 # 可选依赖：仅在使用 YOLO/ONNX 池子识别回退时才需要（默认极速模板模式不依赖）
 onnxruntime>=1.18
+
+# 商业化卡密远端验签依赖（Ed25519 公钥验签）
+cryptography>=43.0

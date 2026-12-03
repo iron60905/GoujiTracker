@@ -56,12 +56,22 @@ def _read_system_volume_serial() -> str:
 
 
 def _read_cpu_id() -> str:
-    return (
-        os.environ.get("PROCESSOR_IDENTIFIER")
-        or platform.processor()
-        or platform.machine()
-        or ""
-    ).strip()
+    """优先从系统只读硬件注册表读取 CPU 型号，避免普通用户通过环境变量伪造。"""
+    try:
+        import winreg  # type: ignore[import-not-found]
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            0,
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            s = str(val).strip()
+            if s:
+                return s
+    except Exception:
+        pass
+    return (platform.processor() or platform.machine() or "").strip()
 
 
 def get_hwid() -> str:

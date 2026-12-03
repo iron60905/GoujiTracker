@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Any, Dict, Optional
 
 
 class LicenseStatus(str, Enum):
@@ -28,7 +28,9 @@ class LicenseInfo:
     token: str = ""
     signature: str = ""
     last_server_ts: float = 0.0
+    notice: str = ""
     is_bypass: bool = False              # True 表示当前为 NullLicenseProvider 放行模式
+    signed_payload: Optional[Dict[str, Any]] = None  # 服务端签名的原始 data（用于离线/内存暗桩复验）
 
     @property
     def is_active(self) -> bool:
@@ -43,6 +45,12 @@ class LicenseInfo:
         if self.expires_at is None:
             return None
         return max(0.0, (self.expires_at - time.time()) / 86400.0)
+
+    @property
+    def is_expiring_soon(self) -> bool:
+        """剩余有效期不足 24 小时时返回 True（用于温和续费提醒）。"""
+        days = self.remaining_days
+        return days is not None and days <= 1.0
 
     @property
     def summary_text(self) -> str:

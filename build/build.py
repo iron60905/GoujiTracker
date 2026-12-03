@@ -23,6 +23,47 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.paths import APP_NAME, APP_STORAGE_NAME, APP_VERSION  # noqa: E402
+from app.license import (  # noqa: E402
+    LICENSE_API_BASE,
+    LICENSE_MODE,
+    get_effective_public_key_pem,
+)
+
+
+def _preflight_license_check(allow_disabled: bool) -> None:
+    """发布前安全自检：防止忘开卡密开关、使用明文 HTTP、公钥格式错误或漏装 cryptography。"""
+    errors: list[str] = []
+    if not allow_disabled:
+        if LICENSE_MODE != "remote":
+            errors.append(
+                f"app/license/__init__.py 中 LICENSE_MODE 当前为 {LICENSE_MODE!r}，正式发布必须为 'remote'。"
+            )
+        if not LICENSE_API_BASE or not LICENSE_API_BASE.lower().startswith("https://"):
+            errors.append(
+                f"app/license/__init__.py 中 LICENSE_API_BASE 当前为 {LICENSE_API_BASE!r}，正式发布必须配置 https:// 域名。"
+            )
+    pub_pem = get_effective_public_key_pem()
+    if not pub_pem:
+        errors.append("未检测到有效的 Ed25519 公钥配置。")
+    else:
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            from cryptography.hazmat.primitives.serialization import load_pem_public_key
+            key = load_pem_public_key(pub_pem.encode("utf-8"))
+            if not isinstance(key, Ed25519PublicKey):
+                errors.append(f"内置公钥类型错误：{type(key).__name__}（必须为 Ed25519PublicKey）。")
+        except ImportError:
+            errors.append("当前打包环境未安装 cryptography，无法进行 Ed25519 验签（请执行 pip install cryptography）。")
+        except Exception as e:
+            errors.append(f"内置 Ed25519 公钥解析失败：{e}")
+
+    if errors:
+        print("[构建中止] 卡密发布前安全自检未通过：")
+        for idx, msg in enumerate(errors, 1):
+            print(f"  {idx}. {msg}")
+        print("  （如仅做内部无验证测试包，请显式传入 --allow-disabled-license）")
+        sys.exit(1)
+    print("[自检] 卡密与 Ed25519 公钥配置校验通过")
 
 
 def _check_nuitka() -> bool:
@@ -188,7 +229,11 @@ def main() -> None:
     parser.add_argument("--no-zip", action="store_true", help="跳过绿色版 ZIP 打包")
     parser.add_argument("--no-installer", action="store_true", help="跳过 Inno Setup 安装版生成")
     parser.add_argument("--clean", action="store_true", help="构建前清空 dist/ 目录")
+    parser.add_argument("--allow-disabled-license", action="store_true",
+                        help="仅内部测试用：允许在未启用 remote/HTTPS 卡密时继续打包")
     args = parser.parse_args()
+
+    _preflight_license_check(allow_disabled=args.allow_disabled_license)
 
     if not _check_nuitka():
         print("[错误] 当前 Python 环境尚未安装 Nuitka。")

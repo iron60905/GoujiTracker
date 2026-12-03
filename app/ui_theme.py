@@ -208,3 +208,121 @@ def enable_dark_titlebar(win) -> None:
                 break
     except Exception:
         pass
+
+
+def _enable_taskbar_and_minimize(win) -> int:
+    """让 overrideredirect(True) 的无边框窗口正常显示在任务栏并支持最小化/还原。"""
+    try:
+        win.update_idletasks()
+        u = ctypes.windll.user32
+        hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+        GWL_STYLE = -16
+        GWL_EXSTYLE = -20
+        WS_MINIMIZEBOX = 0x00020000
+        WS_SYSMENU = 0x00080000
+        WS_EX_APPWINDOW = 0x00040000
+        WS_EX_TOOLWINDOW = 0x00000080
+
+        style = u.GetWindowLongW(hwnd, GWL_STYLE)
+        u.SetWindowLongW(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX | WS_SYSMENU)
+
+        ex_style = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        ex_style = (ex_style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        u.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
+
+        # 刷新窗口样式使其立即出现在任务栏
+        SWP_FLAGS = 0x0001 | 0x0002 | 0x0004 | 0x0020  # NOSIZE | NOMOVE | NOZORDER | FRAMECHANGED
+        u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS)
+        return int(hwnd)
+    except Exception:
+        return 0
+
+
+def build_custom_titlebar(
+    win: tk.Misc,
+    parent: tk.Misc,
+    title: str,
+    *,
+    on_close,
+    minimizable: bool = False,
+    show_in_taskbar: bool = False,
+    font_size: int = 9,
+) -> tk.Frame:
+    """为无边框窗口构建精致的纤细深色标题栏（支持拖动、最小化、关闭）。"""
+    win.overrideredirect(True)
+    hwnd_ref = [0]
+
+    bar = tk.Frame(parent, bg=BG_APP, height=28)
+    bar.pack(fill="x", side="top")
+    bar.pack_propagate(False)
+
+    # 左侧品牌色点 + 标题文字
+    left = tk.Frame(bar, bg=BG_APP)
+    left.pack(side="left", fill="y", padx=(10, 0))
+
+    dot = tk.Label(left, text="◆", bg=BG_APP, fg=BORDER_GOLD, font=("Microsoft YaHei UI", 8))
+    dot.pack(side="left", padx=(0, 6))
+
+    title_lbl = tk.Label(
+        left,
+        text=title,
+        bg=BG_APP,
+        fg="#d8e6df",
+        font=("Microsoft YaHei UI", font_size, "bold"),
+    )
+    title_lbl.pack(side="left")
+
+    # 右侧窗口操作按钮（紧凑精致，带 hover 反馈）
+    right = tk.Frame(bar, bg=BG_APP)
+    right.pack(side="right", fill="y")
+
+    def _make_win_btn(text: str, cmd, hover_bg: str, hover_fg: str = "#ffffff") -> tk.Label:
+        lbl = tk.Label(
+            right,
+            text=text,
+            bg=BG_APP,
+            fg="#8fa89b",
+            font=("Segoe UI", 9),
+            width=4,
+            cursor="hand2",
+        )
+        lbl.bind("<Enter>", lambda _e: lbl.configure(bg=hover_bg, fg=hover_fg))
+        lbl.bind("<Leave>", lambda _e: lbl.configure(bg=BG_APP, fg="#8fa89b"))
+        lbl.bind("<Button-1>", lambda _e: cmd())
+        lbl.pack(side="left", fill="y")
+        return lbl
+
+    if minimizable:
+        def _do_minimize():
+            hwnd = hwnd_ref[0] or _enable_taskbar_and_minimize(win)
+            if hwnd:
+                hwnd_ref[0] = hwnd
+                ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+
+        _make_win_btn("—", _do_minimize, hover_bg=BG_TOPBAR, hover_fg="#ffffff")
+
+    _make_win_btn("✕", on_close, hover_bg="#c92a2a", hover_fg="#ffffff")
+
+    # 标题栏底部分割线
+    tk.Frame(parent, bg=BORDER_TOPBAR, height=1).pack(fill="x", side="top")
+
+    # 拖动移动窗口
+    drag = {"x": 0, "y": 0}
+
+    def _start_drag(event):
+        drag["x"] = event.x_root - win.winfo_x()
+        drag["y"] = event.y_root - win.winfo_y()
+
+    def _on_drag(event):
+        nx = event.x_root - drag["x"]
+        ny = event.y_root - drag["y"]
+        win.geometry(f"+{nx}+{ny}")
+
+    for widget in (bar, left, dot, title_lbl):
+        widget.bind("<ButtonPress-1>", _start_drag)
+        widget.bind("<B1-Motion>", _on_drag)
+
+    if show_in_taskbar:
+        win.after(10, lambda: hwnd_ref.__setitem__(0, _enable_taskbar_and_minimize(win)))
+
+    return bar
